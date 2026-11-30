@@ -1,0 +1,42 @@
+{
+  "prebuilt": {
+    "Zephyr": {
+      "voice": "Zephyr",
+      "language": "en-US",
+      "style": "Clear, calm, natural American English narrator at a steady pace.",
+      "note": "Prebuilt female narrator voice, well-suited for listening tests and narration"
+    },
+    "Kore": {
+      "voice": "Kore",
+      "language": "en-US",
+      "style": "Warm, articulate, natural voice at a clear conversational pace.",
+      "note": "Prebuilt female voice, well-suited for dialogue and explainers"
+    },
+    "Puck": {
+      "voice": "Puck",
+      "language": "en-US",
+      "style": "Friendly, clear, expressive male voice at a steady natural pace.",
+      "note": "Prebuilt male voice, well-suited for two-speaker dialogue"
+    },
+    "Aoede": {
+      "voice": "Aoede",
+      "language": "en-US",
+      "style": "Breezy, light, clear voice.",
+      "note": "Prebuilt female host voice"
+    },
+    "Alnilam": {
+      "voice": "Alnilam",
+      "language": "en-US",
+      "style": "Firm, direct, clear authoritative voice.",
+      "note": "Prebuilt male voice for announcements"
+    }
+  },
+  "custom": {
+    "example-custom": {
+      "voice": "voice_replace_with_your_custom_id",
+      "language": "zh-TW",
+      "style": "Read the transcript word for word in Mandarin Chinese (Taiwan) at a natural, clear pace.",
+      "note": "Template entry for custom voices created via `gemini-api voices create`; copy to your own voices.json and pass --voices-file"
+    }
+  }
+}

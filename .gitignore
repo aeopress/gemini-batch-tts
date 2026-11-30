@@ -1,0 +1,11 @@
+.DS_Store
+*.swp
+*.tmp
+__pycache__/
+*.pyc
+.cache/
+tts_out/
+*.wav
+*.mp3
+.env
+.env.*

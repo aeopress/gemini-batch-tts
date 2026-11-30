@@ -1,0 +1,15 @@
+{
+  "name": "gemini-batch-tts",
+  "description": "Batch-synthesize multiple text lines into separate WAV clips with gemini-3.8-flash-tts via gemini-api CLI, using <long pause> batching plus timestamp-aligned silence splitting to save Tier 1 API quota (10 RPM) without clipping speech.",
+  "author": {
+    "name": "aeopress",
+    "url": "https://github.com/aeopress"
+  },
+  "homepage": "https://github.com/aeopress/gemini-batch-tts",
+  "repository": "https://github.com/aeopress/gemini-batch-tts",
+  "suggestedPrompts": [
+    "使用 gemini-batch-tts 把這份台詞清單分批合成為單句 WAV，節省 Tier 1 API 額度",
+    "用 gemini-batch-tts 以自訂 voice_<id> 批次合成語音並合併輸出 MP3",
+    "幫我用 gemini-batch-tts --dry-run 試算這批腳本需要幾次 Gemini TTS 請求"
+  ]
+}
