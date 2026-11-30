@@ -1,44 +1,44 @@
 # gemini-batch-tts
 
-![gemini-batch-tts 批次語音合成與時間戳記靜音谷切分流程圖](./assets/readme-hero.png)
+![gemini-batch-tts batch synthesis and timestamp-aligned silence splitting pipeline](./assets/readme-hero.png)
 
-一個可同時用於 **Antigravity (`agy`) Skill** 與 **命令列 CLI** 的批次語音合成工具，透過官方 `gemini-api` CLI 呼叫 **`gemini-3.8-flash-tts`**，將同音色的多句文字合併為單次請求，再以時間戳記對齊與靜音谷底吸附精準切回獨立 WAV 音檔，大幅節省 Tier 1 每分鐘 10 次（10 RPM）與每日請求額度，同時防止切斷人聲或切錯句子。
+A batch text-to-speech tool that works as both an Antigravity (`agy`) skill and a standalone CLI. It calls `gemini-3.8-flash-tts` through the official `gemini-api` CLI, merges multiple lines sharing the same voice into a single request, and splits the audio back into individual WAV files using timestamp alignment and silence-valley snapping. This cuts request volume under Tier 1 limits (10 RPM and daily caps) without clipping speech or misaligning lines.
 
-## 核心特色
+## Core capabilities
 
-- **省下 70%–85% TTS 請求次數**：自動依 `(voice, style, language)` 分組，將每批 6–8 句以 `<long pause>` 合併送出單次 `gemini-3.8-flash-tts` 請求，並內建內容雜湊快取避免重複合成。
-- **時間戳記對齊＋靜音谷吸附（不切人聲、不切錯句）**：預設 `--verify transcribe` 會呼叫 `gemini-3.5-transcribe`（獨立模型，不消耗 TTS 10 RPM 額度）取得分段時間戳記，以動態規劃對齊每句原文後吸附到 `-40 dB` 靜音谷底，保留字首 `0.15s` 與字尾 `0.30s` 緩衝，並驗證切口邊緣音量 `< -28 dB`；任一句驗證失敗即自動退回單句重算。
-- **完整音色支援**：
-  - 官方預設音色（如 `Zephyr`、`Kore`、`Puck`、`Aoede`、`Alnilam`）
-  - 自訂音色 ID（`voice_<id>`，可用 `gemini-api voices list` 查詢）
-  - 命名音色別名表（`--voices-file` 載入個人 JSON，一次綁定 `voice_<id>` 與專屬風格提示詞）
-  - 雙人對話模式（`--multi-speaker "Alice=Kore,Bob=Puck"`，亦支援自訂 `voice_<id>` 與別名）
-- **跨專案自訂音色金鑰支援**：自訂 `voice_<id>` 綁定於建立該音色的 Google AI Studio 專案金鑰，提供 `--env-file` 與 `--api-key` 避免跨專案呼叫時出現 HTTP 404。
-- **零外部 Python 依賴**：純 Python 3 標準函式庫搭配本機 `gemini-api` CLI 與 `ffmpeg`。
+- Cuts TTS request count by 70-85%. Lines are grouped by `(voice, style, language)` and joined in batches of 6-8 with `<long pause>` for a single `gemini-3.8-flash-tts` call. A content-hash cache skips synthesis for lines that already exist.
+- Splits batched audio without clipping speech. The default `--verify transcribe` mode calls `gemini-3.5-transcribe` (a separate model that does not use your TTS 10 RPM quota) to get segment timestamps, aligns each expected line with dynamic programming, snaps cut points to `-40 dB` silence valleys, keeps `0.15s` lead and `0.30s` tail padding, and checks that cut edges stay below `-28 dB`. Any line that fails verification falls back to a single-line TTS call.
+- Supports all Gemini voice modes:
+  - Prebuilt voices (`Zephyr`, `Kore`, `Puck`, `Aoede`, `Alnilam`)
+  - Custom voice IDs (`voice_<id>`, listed via `gemini-api voices list`)
+  - Named voice alias files (`--voices-file` loads a personal JSON map pairing `voice_<id>` with custom style prompts)
+  - Two-speaker dialogue (`--multi-speaker "Alice=Kore,Bob=Puck"`, also works with custom `voice_<id>` and aliases)
+- Handles cross-project custom voice keys. Custom `voice_<id>` resources are scoped to the Google AI Studio project key that created them; pass `--env-file` or `--api-key` to avoid HTTP 404 errors across projects.
+- Requires no external Python packages. The script uses only the Python 3 standard library alongside the local `gemini-api` CLI and `ffmpeg`.
 
-## 環境需求
+## Requirements
 
 - Python 3.10+
-- [`gemini-api` CLI](https://ai.google.dev/)（已登入或備有 `GEMINI_API_KEY`）
-- `ffmpeg`（macOS 可透過 `brew install ffmpeg` 安裝）
+- [`gemini-api` CLI](https://ai.google.dev/) (authenticated, or with `GEMINI_API_KEY` set)
+- `ffmpeg` (on macOS: `brew install ffmpeg`)
 
-## 安裝方式
+## Installation
 
-### 方式一：安裝為專案或全域 Agent Skill（Antigravity / Claude Code）
+### Option 1: install as a project or global agent skill (Antigravity / Claude Code)
 
-將 `skills/gemini-batch-tts` 複製到工作區的 `.agents/skills/` 或全域技能目錄：
+Copy `skills/gemini-batch-tts` into your workspace `.agents/skills/` directory or your global skills folder:
 
 ```bash
-# 專案內使用
+# Project-local install
 cp -R skills/gemini-batch-tts /path/to/your-project/.agents/skills/
 
-# 全域使用（Antigravity）
+# Global install (Antigravity)
 cp -R skills/gemini-batch-tts ~/.gemini/config/skills/
 ```
 
-重新開啟新對話後，代理即會自動偵測並載入 `gemini-batch-tts` 技能。
+Start a new conversation and the agent will detect and load `gemini-batch-tts` automatically.
 
-### 方式二：直接作為獨立 CLI 使用
+### Option 2: run as a standalone CLI
 
 ```bash
 git clone https://github.com/aeopress/gemini-batch-tts.git
@@ -46,27 +46,27 @@ cd gemini-batch-tts
 python3 skills/gemini-batch-tts/scripts/batch_tts.py --help
 ```
 
-## 快速上手
+## Quick start
 
-### 1. 查看已登錄的音色別名
+### 1. List registered voice aliases
 
 ```bash
 python3 skills/gemini-batch-tts/scripts/batch_tts.py --list-voices
 ```
 
-### 2. 預覽分批規劃與請求次數（不送出 API）
+### 2. Preview batching and request counts without calling the API
 
 ```bash
 python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --input lines.txt --voice Zephyr --out-dir ./tts_out --dry-run
 ```
 
-### 3. 批次合成並精準切回單句 WAV
+### 3. Batch-synthesize lines and split into individual WAV clips
 
-支援純文字檔（每行一句，`#` 為註解）、JSON 陣列（字串或含 `id/text/voice/style/language` 之物件）、`--stdin` 或重複傳入 `--text`：
+Input can be a plain text file (one line per utterance, `#` for comments), a JSON array of strings or `{id, text, voice, style, language}` objects, `--stdin`, or repeated `--text` flags:
 
 ```bash
-# 使用預設音色批次合成 + 合併輸出單一 MP3（每句間隔 0.6 秒）
+# Batch-synthesize with a prebuilt voice and merge into one MP3 (0.6s gap between lines)
 python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --text "Question 1. Where is the bank?" \
   --text "Question 2. Are there any seats available?" \
@@ -76,10 +76,10 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --concat ./tts_out/merged.mp3 --gap 0.6
 ```
 
-### 4. 使用自訂音色 ID 與個人音色別名表
+### 4. Use a custom voice ID or personal alias file
 
 ```bash
-# 直接傳入自訂 voice_<id> 與專案 .env
+# Pass a custom voice_<id> and a project .env file
 python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --input script.txt \
   --voice voice_your_custom_id \
@@ -87,7 +87,7 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --env-file /path/to/.env \
   --out-dir ./tts_out
 
-# 或建立個人 my-voices.json（參考 skills/gemini-batch-tts/references/voices.json）
+# Or load a personal voices.json (see skills/gemini-batch-tts/references/voices.json)
 python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --input script.txt \
   --voices-file ~/.config/gemini-batch-tts/voices.json \
@@ -95,7 +95,7 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --out-dir ./tts_out
 ```
 
-### 5. 雙人對話合成
+### 5. Synthesize two-speaker dialogue
 
 ```bash
 python3 skills/gemini-batch-tts/scripts/batch_tts.py \
@@ -105,14 +105,15 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --out-dir ./tts_out
 ```
 
-## 輸出結構
+## Output files
 
-執行完成後，`--out-dir` 會產出：
-- `<item_id>.wav`：24 kHz mono 16-bit PCM WAV（已統一轉檔修正 Gemini 原始 WAV 檔頭相容問題）
-- `.cache/`：內容雜湊快取，重複執行相同句子為 0 次 API 呼叫
-- `manifest.json`：完整輸出清單，記錄每段音檔路徑、秒數、切分方式（`transcribe-split` / `cache` / `single-fallback`）、文字相似度與切口邊緣音量（dB）
+When a run finishes, `--out-dir` contains:
 
-## 專案目錄結構
+- `<item_id>.wav`: 24 kHz mono 16-bit PCM WAV (re-encoded to fix raw Gemini WAV header compatibility issues)
+- `.cache/`: content-hash cache so repeated runs of the same line make 0 API calls
+- `manifest.json`: per-clip report with file path, duration, split method (`transcribe-split`, `cache`, or `single-fallback`), text similarity, and cut-edge volume (dB)
+
+## Project structure
 
 ```text
 gemini-batch-tts/
