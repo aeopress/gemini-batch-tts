@@ -1,5 +1,7 @@
 # gemini-batch-tts
 
+![gemini-batch-tts 批次語音合成與時間戳記靜音谷切分流程圖](./assets/readme-hero.png)
+
 一個可同時用於 **Antigravity (`agy`) Skill** 與 **命令列 CLI** 的批次語音合成工具，透過官方 `gemini-api` CLI 呼叫 **`gemini-3.8-flash-tts`**，將同音色的多句文字合併為單次請求，再以時間戳記對齊與靜音谷底吸附精準切回獨立 WAV 音檔，大幅節省 Tier 1 每分鐘 10 次（10 RPM）與每日請求額度，同時防止切斷人聲或切錯句子。
 
 ## 核心特色
@@ -116,6 +118,9 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
 gemini-batch-tts/
 ├── LICENSE
 ├── README.md
+├── assets/
+│   ├── readme-hero.png
+│   └── social-preview.png
 ├── plugin.json
 └── skills/
     └── gemini-batch-tts/
