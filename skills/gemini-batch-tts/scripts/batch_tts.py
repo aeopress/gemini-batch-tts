@@ -36,6 +36,7 @@ GEMINI_API_BIN = shutil.which("gemini-api") or str(Path.home() / ".local/bin/gem
 FFMPEG_BIN = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
 
 DEFAULT_MODEL = "gemini-3.8-flash-tts"
+DEFAULT_FALLBACK_MODEL = "gemini-3.8-flash-lite-tts"
 DEFAULT_TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
 BATCH_SEPARATOR = " <long pause> "
 BATCH_PAUSE_INSTRUCTION = (
@@ -69,6 +70,7 @@ class ClipResult:
     wav_path: str
     duration_sec: float
     method: str  # "cache" | "transcribe-split" | "silence-split" | "single" | "single-fallback" | "multi-speaker"
+    model: str = ""
     similarity: float | None = None
     head_db: float | None = None
     tail_db: float | None = None
@@ -311,6 +313,22 @@ def _edge_max_db(wav: Path, start: float, dur: float) -> float:
     return float(m.group(1)) if m else -91.0
 
 
+def _is_quota_error(err: str) -> bool:
+    low = err.lower()
+    return any(
+        token in low
+        for token in ("429", "resource_exhausted", "quota", "rate limit", "too many requests")
+    )
+
+
+def _is_daily_quota_error(err: str) -> bool:
+    low = err.lower()
+    return any(
+        token in low
+        for token in ("per day", "daily", "rpd", "requestsperday", "limit: 0")
+    )
+
+
 def _call_gemini_tts(
     text: str,
     out_wav: Path,
@@ -324,43 +342,89 @@ def _call_gemini_tts(
     label: str = "",
     retries: int = 5,
     pacing_sec: float = 1.5,
-) -> None:
+    fallback_model: str | None = None,
+) -> str:
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     raw_tmp = out_wav.with_suffix(".raw.wav")
-    cmd = [GEMINI_API_BIN, "tts", text, "--model", model, "--out", str(raw_tmp)]
-    if api_key:
-        cmd += ["--api-key", api_key]
-    if language:
-        cmd += ["--language", language]
-    if multi_speaker:
-        cmd += ["--multi-speaker", multi_speaker]
-    else:
-        cmd += ["--voice", voice]
-    if style:
-        cmd += ["--style", style]
 
-    for attempt in range(1, retries + 1):
-        print(f"  [tts {attempt}/{retries}] {label}", flush=True)
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode == 0 and raw_tmp.exists() and raw_tmp.stat().st_size > 1000:
-            # 轉成標準 24kHz mono PCM WAV，避免 Gemini WAV 檔頭相容問題
-            _normalize_pcm(raw_tmp, out_wav)
-            raw_tmp.unlink(missing_ok=True)
-            if pacing_sec > 0:
-                time.sleep(pacing_sec)
-            return
-        err = (res.stderr or res.stdout).strip()
-        print(f"    [warn] 失敗 (rc={res.returncode}): {err}", file=sys.stderr, flush=True)
-        if "HTTP status: 404" in err or "not_found" in err:
-            raise RuntimeError(
-                f"找不到音色 {voice}（HTTP 404）：自訂音色 ID 綁定建立它的專案金鑰，"
-                "請檢查 --env-file 或 --api-key，或執行 gemini-api voices list 確認。"
-            )
-        if attempt < retries:
-            m_wait = re.search(r"retry in\s+(\d+)\s*s", err, flags=re.I)
-            wait_sec = (int(m_wait.group(1)) + 2) if m_wait else (6.0 * attempt)
-            print(f"    [wait] 等待 {wait_sec:.0f} 秒後重試...", flush=True)
-            time.sleep(wait_sec)
+    def _build_cmd(model_name: str) -> list[str]:
+        cmd = [GEMINI_API_BIN, "tts", text, "--model", model_name, "--out", str(raw_tmp)]
+        if api_key:
+            cmd += ["--api-key", api_key]
+        if language:
+            cmd += ["--language", language]
+        if multi_speaker:
+            cmd += ["--multi-speaker", multi_speaker]
+        else:
+            cmd += ["--voice", voice]
+        if style:
+            cmd += ["--style", style]
+        return cmd
+
+    candidates = [model]
+    if fallback_model and fallback_model != model:
+        candidates.append(fallback_model)
+
+    for cand_idx, cur_model in enumerate(candidates):
+        has_fallback = cand_idx + 1 < len(candidates)
+        cmd = _build_cmd(cur_model)
+        quota_hits = 0
+
+        for attempt in range(1, retries + 1):
+            tag = f"{label} [{cur_model}]" if cand_idx > 0 else label
+            print(f"  [tts {attempt}/{retries}] {tag}", flush=True)
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 0 and raw_tmp.exists() and raw_tmp.stat().st_size > 1000:
+                # 轉成標準 24kHz mono PCM WAV，避免 Gemini WAV 檔頭相容問題
+                _normalize_pcm(raw_tmp, out_wav)
+                raw_tmp.unlink(missing_ok=True)
+                if pacing_sec > 0:
+                    time.sleep(pacing_sec)
+                return cur_model
+
+            err = (res.stderr or res.stdout).strip()
+            print(f"    [warn] 失敗 (rc={res.returncode}): {err}", file=sys.stderr, flush=True)
+            if "HTTP status: 404" in err or "not_found" in err:
+                raise RuntimeError(
+                    f"找不到音色 {voice}（HTTP 404）：自訂音色 ID 綁定建立它的專案金鑰，"
+                    "請檢查 --env-file 或 --api-key，或執行 gemini-api voices list 確認。"
+                )
+
+            if _is_quota_error(err):
+                quota_hits += 1
+                m_wait = re.search(r"retry in\s+(\d+)\s*s", err, flags=re.I)
+                short_rpm_wait = (
+                    m_wait is not None
+                    and int(m_wait.group(1)) <= 30
+                    and not _is_daily_quota_error(err)
+                )
+                if has_fallback and (
+                    _is_daily_quota_error(err) or quota_hits >= 2 or not short_rpm_wait
+                ):
+                    next_model = candidates[cand_idx + 1]
+                    print(
+                        f"    [fallback-model] {cur_model} 觸及配額上限 (429/RESOURCE_EXHAUSTED)，"
+                        f"切換為 {next_model} 重試...",
+                        flush=True,
+                    )
+                    break
+
+            if attempt < retries:
+                m_wait = re.search(r"retry in\s+(\d+)\s*s", err, flags=re.I)
+                wait_sec = (int(m_wait.group(1)) + 2) if m_wait else (6.0 * attempt)
+                print(f"    [wait] 等待 {wait_sec:.0f} 秒後重試...", flush=True)
+                time.sleep(wait_sec)
+        else:
+            # 本模型重試耗盡：若有降級模型且遇到過配額錯誤才切換，否則直接中止
+            if has_fallback and quota_hits > 0:
+                next_model = candidates[cand_idx + 1]
+                print(
+                    f"    [fallback-model] {cur_model} 配額重試耗盡，切換為 {next_model}...",
+                    flush=True,
+                )
+                continue
+            break
+
     raise RuntimeError(f"無法合成語音：{label}")
 
 
@@ -687,7 +751,14 @@ def main() -> None:
     parser.add_argument("--multi-speaker", default="", help="雙人對話對應，如 Alice=Kore,Bob=Puck")
     parser.add_argument("--voices-file", type=Path, default=DEFAULT_VOICES_FILE, help="音色別名表 JSON 路徑")
     parser.add_argument("--list-voices", action="store_true", help="列出已登錄的預設與自訂音色別名")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"TTS 模型（預設 {DEFAULT_MODEL}）")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"TTS 模型（預設 {DEFAULT_MODEL}，輕量省費可選 {DEFAULT_FALLBACK_MODEL}）")
+    parser.add_argument(
+        "--fallback-model",
+        nargs="?",
+        const=DEFAULT_FALLBACK_MODEL,
+        default=None,
+        help=f"遇 429/RESOURCE_EXHAUSTED 配額上限時自動降級之模型（單獨傳入旗標時預設 {DEFAULT_FALLBACK_MODEL}）",
+    )
     parser.add_argument("--batch-size", type=int, default=6, help="每批最多合併幾句（建議 4–8，預設 6）")
     parser.add_argument("--no-batch", action="store_true", help="關閉批次合併，全部單句合成")
     parser.add_argument(
@@ -714,6 +785,8 @@ def main() -> None:
     out_dir = args.out_dir.resolve()
     cache_dir = args.cache_dir.resolve() if args.cache_dir else out_dir / ".cache"
     batch_size = max(2, min(8, args.batch_size))
+    active_model = args.model
+    fallback_model = args.fallback_model if args.fallback_model and args.fallback_model != args.model else None
 
     # 計算快取命中與分批規劃
     missing: list[Utterance] = []
@@ -750,8 +823,9 @@ def main() -> None:
 
     est_tts = len(planned_batches) + len(singles_planned)
     est_asr = len(planned_batches) if args.verify == "transcribe" else 0
+    fb_note = f"｜配額降級：{fallback_model}" if fallback_model else ""
     print(
-        f"共 {len(utterances)} 句｜命中快取 {len(cached_map)} 句｜"
+        f"共 {len(utterances)} 句｜模型：{args.model}{fb_note}｜命中快取 {len(cached_map)} 句｜"
         f"預計批次 {len(planned_batches)} 批 + 單句 {len(singles_planned)} 句"
         f"（共約 {est_tts} 次 TTS + {est_asr} 次 Transcribe）"
     )
@@ -778,6 +852,7 @@ def main() -> None:
                 wav_path=str(dst),
                 duration_sec=round(_wav_duration(dst), 3),
                 method="cache",
+                model=args.model,
             )
 
     tts_calls = 0
@@ -788,24 +863,30 @@ def main() -> None:
         v, style, lang = batch[0].voice, batch[0].style, batch[0].language
         batch_text = BATCH_SEPARATOR.join(u.text for u in batch)
         batch_style = f"{style} {BATCH_PAUSE_INSTRUCTION}".strip()
-        targets = [_cache_wav_path(cache_dir, u, args.model) for u in batch]
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_p = Path(tmp)
             whole_wav = tmp_p / f"batch_{b_idx}.wav"
             pacing = 6.5 if tts_calls >= 8 else 1.5
-            _call_gemini_tts(
+            used_model = _call_gemini_tts(
                 batch_text,
                 whole_wav,
-                args.model,
+                active_model,
                 voice=v,
                 style=batch_style,
                 language=lang,
                 api_key=api_key,
                 label=f"Batch {b_idx} ({v}, {len(batch)} 句)",
                 pacing_sec=pacing,
+                fallback_model=fallback_model if active_model != fallback_model else None,
             )
             tts_calls += 1
+            if used_model != active_model:
+                active_model = used_model
+                print(f"  [fallback-model] 後續批次與單句將維持使用 {active_model}", flush=True)
+
+            # 依實際成功之模型寫入對應快取槽，避免降級音檔污染主模型快取
+            targets = [_cache_wav_path(cache_dir, u, used_model) for u in batch]
 
             if args.verify == "transcribe":
                 segs = _call_gemini_transcribe(whole_wav, tmp_p / f"batch_{b_idx}.json", api_key=api_key)
@@ -822,28 +903,54 @@ def main() -> None:
                 dst = out_dir / f"{r.item_id}.wav"
                 shutil.copy2(r.wav_path, dst)
                 r.wav_path = str(dst)
+                r.model = used_model
                 result_by_id[r.item_id] = r
             fallbacks.extend(fb)
 
     # 執行原生單句 + 退回單句補算
     for u, is_fb in [(x, False) for x in singles_planned] + [(x, True) for x in fallbacks]:
-        cpath = _cache_wav_path(cache_dir, u, args.model)
-        pacing = 6.5 if tts_calls >= 8 else 1.5
-        _call_gemini_tts(
-            u.text,
-            cpath,
-            args.model,
-            voice=u.voice,
-            style=u.style,
-            language=u.language,
-            multi_speaker=u.multi_speaker,
-            api_key=api_key,
-            label=f"{'Fallback' if is_fb else 'Single'} {u.item_id} ({u.voice})",
-            pacing_sec=pacing,
-        )
-        tts_calls += 1
         dst = out_dir / f"{u.item_id}.wav"
-        shutil.copy2(cpath, dst)
+        # 若已降級切換模型且降級模型快取已有此句，直接復用
+        if active_model != args.model:
+            alt_cache = _cache_wav_path(cache_dir, u, active_model)
+            if alt_cache.exists() and alt_cache.stat().st_size > 1000:
+                shutil.copy2(alt_cache, dst)
+                result_by_id[u.item_id] = ClipResult(
+                    item_id=u.item_id,
+                    text=u.text,
+                    voice=u.voice,
+                    wav_path=str(dst),
+                    duration_sec=round(_wav_duration(dst), 3),
+                    method="cache",
+                    model=active_model,
+                )
+                continue
+
+        pacing = 6.5 if tts_calls >= 8 else 1.5
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_wav = Path(tmp) / f"{u.item_id}.wav"
+            used_model = _call_gemini_tts(
+                u.text,
+                tmp_wav,
+                active_model,
+                voice=u.voice,
+                style=u.style,
+                language=u.language,
+                multi_speaker=u.multi_speaker,
+                api_key=api_key,
+                label=f"{'Fallback' if is_fb else 'Single'} {u.item_id} ({u.voice})",
+                pacing_sec=pacing,
+                fallback_model=fallback_model if active_model != fallback_model else None,
+            )
+            tts_calls += 1
+            if used_model != active_model:
+                active_model = used_model
+                print(f"  [fallback-model] 後續單句將維持使用 {active_model}", flush=True)
+            cpath = _cache_wav_path(cache_dir, u, used_model)
+            cpath.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tmp_wav, cpath)
+            shutil.copy2(cpath, dst)
+
         method = "multi-speaker" if u.multi_speaker else ("single-fallback" if is_fb else "single")
         result_by_id[u.item_id] = ClipResult(
             item_id=u.item_id,
@@ -852,11 +959,15 @@ def main() -> None:
             wav_path=str(dst),
             duration_sec=round(_wav_duration(dst), 3),
             method=method,
+            model=used_model,
         )
 
     ordered_results = [result_by_id[u.item_id] for u in utterances]
+    models_used = sorted({r.model for r in ordered_results if r.model})
     manifest = {
         "model": args.model,
+        "fallback_model": fallback_model,
+        "models_used": models_used,
         "verify": args.verify,
         "tts_calls": tts_calls,
         "asr_calls": asr_calls,

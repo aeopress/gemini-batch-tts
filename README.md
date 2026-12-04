@@ -14,6 +14,7 @@ A batch text-to-speech tool that works as both an Antigravity (`agy`) skill and 
   - Named voice alias files (`--voices-file` loads a personal JSON map pairing `voice_<id>` with custom style prompts)
   - Two-speaker dialogue (`--multi-speaker "Alice=Kore,Bob=Puck"`, also works with custom `voice_<id>` and aliases)
 - Handles cross-project custom voice keys. Custom `voice_<id>` resources are scoped to the Google AI Studio project key that created them; pass `--env-file` or `--api-key` to avoid HTTP 404 errors across projects.
+- Supports both `gemini-3.8-flash-tts` and `gemini-3.8-flash-lite-tts`. Use the default `gemini-3.8-flash-tts` for expressive narration and multi-speaker dialogue, pass `--model gemini-3.8-flash-lite-tts` for high-volume single-speaker batches at lower audio token cost, or add `--fallback-model` to switch to `gemini-3.8-flash-lite-tts` automatically if the primary model hits `429 RESOURCE_EXHAUSTED` quota limits.
 - Requires no external Python packages. The script uses only the Python 3 standard library alongside the local `gemini-api` CLI and `ffmpeg`.
 
 ## Requirements
@@ -105,13 +106,33 @@ python3 skills/gemini-batch-tts/scripts/batch_tts.py \
   --out-dir ./tts_out
 ```
 
+### 6. Use Flash-Lite TTS or automatic quota fallback
+
+`gemini-3.8-flash-lite-tts` shares the same voice schema (prebuilt voices and custom `voice_<id>`) at 33% lower audio output token cost. You can select it directly or enable it as an opt-in fallback when `gemini-3.8-flash-tts` hits `429 RESOURCE_EXHAUSTED`:
+
+```bash
+# Synthesize directly with gemini-3.8-flash-lite-tts
+python3 skills/gemini-batch-tts/scripts/batch_tts.py \
+  --input lines.txt --voice Zephyr \
+  --model gemini-3.8-flash-lite-tts \
+  --out-dir ./tts_out
+
+# Start with gemini-3.8-flash-tts and fall back to gemini-3.8-flash-lite-tts on quota exhaustion
+python3 skills/gemini-batch-tts/scripts/batch_tts.py \
+  --input lines.txt --voice Zephyr \
+  --fallback-model \
+  --out-dir ./tts_out
+```
+
+When fallback triggers, the script stays on the fallback model for the rest of the run, stores those clips under the fallback model's own cache key so primary-model cache stays separate, and records which model produced each clip in `manifest.json`.
+
 ## Output files
 
 When a run finishes, `--out-dir` contains:
 
 - `<item_id>.wav`: 24 kHz mono 16-bit PCM WAV (re-encoded to fix raw Gemini WAV header compatibility issues)
-- `.cache/`: content-hash cache so repeated runs of the same line make 0 API calls
-- `manifest.json`: per-clip report with file path, duration, split method (`transcribe-split`, `cache`, or `single-fallback`), text similarity, and cut-edge volume (dB)
+- `.cache/`: content-hash cache keyed by model, voice, style, language, and text so repeated runs make 0 API calls
+- `manifest.json`: per-clip report with file path, duration, split method (`transcribe-split`, `cache`, or `single-fallback`), synthesis model, text similarity, and cut-edge volume (dB)
 
 ## Project structure
 
